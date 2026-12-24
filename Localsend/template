@@ -1,0 +1,97 @@
+# Template file for 'localsend'
+# This was created with the help of Claude Sonnet, based on the official docs (README/CONTRIBUTING)
+# See https://github.com/localsend/localsend/blob/main/README.md for more info
+# USE AT YOUR OWN RISK!
+
+pkgname=localsend
+version=1.19.1
+revision=1
+only_for_archs="x86_64 aarch64"
+nocross=yes
+hostmakedepends="git curl unzip xz zip tar gzip which jq clang lld llvm cmake ninja pkg-config cargo rustup"
+makedepends="gtk+3-devel libayatana-appindicator-devel liblzma-devel"
+# If you use KDE, change xdg-desktop-portal-gtk to xdg-desktop-portal-kde.
+depends="xdg-desktop-portal xdg-desktop-portal-gtk"
+short_desc="Open-source cross-platform alternative to AirDrop"
+maintainer="NotSierra <sierra@localhost.67>"
+license="Apache-2.0"
+homepage="https://localsend.org"
+distfiles="https://github.com/localsend/localsend/archive/refs/tags/v${version}.tar.gz"
+checksum=cfcafb6d75f22bf204ecd91c25034addb3f893643600c9be1f8736a24dc41cad
+build_options="native"
+desc_option_native="Optimize native code (Rust, C/C++) for this CPU with -march=native (non-portable)"
+noshlibprovides=yes
+nostrip_files="libapp.so"
+
+do_build() {
+	local fver
+
+	fver=$(jq -r .flutter .fvmrc)
+	msg_normal "Flutter requerido por el proyecto: ${fver}\n"
+
+	export HOME="${wrksrc}/.home"
+	export PUB_CACHE="${wrksrc}/.pub-cache"
+	export CARGO_HOME="${wrksrc}/.cargo"
+	mkdir -p "$HOME"
+
+	rm -rf "${wrksrc}/.flutter"
+	git clone --depth 1 --branch "${fver}" \
+		https://github.com/flutter/flutter.git "${wrksrc}/.flutter"
+	export PATH="${wrksrc}/.flutter/bin:${PATH}"
+	mkdir -p "${wrksrc}/.bin"
+	ln -sf /usr/bin/rustup-init "${wrksrc}/.bin/rustup"
+	export PATH="${wrksrc}/.bin:${PATH}"
+
+	flutter config --no-analytics --enable-linux-desktop
+	flutter precache --linux
+
+	if [ "$build_option_native" ]; then
+		export CFLAGS="${CFLAGS} -march=native"
+		export CXXFLAGS="${CXXFLAGS} -march=native"
+		export RUSTFLAGS="${RUSTFLAGS} -C target-cpu=native"
+	fi
+
+	export CFLAGS="${CFLAGS} -Wno-error=deprecated-declarations"
+	export CXXFLAGS="${CXXFLAGS} -Wno-error=deprecated-declarations"
+	cd app
+	rm -rf build/linux
+	flutter pub get
+	dart run build_runner build -d
+	flutter build linux --release -v
+}
+
+do_install() {
+	local bundle
+
+	# 'build/linux/x64/...' or 'build/linux/arm64/...' according to your architecture
+	bundle=$(echo app/build/linux/*/release/bundle)
+	[ -d "$bundle" ] || msg_error "No se encontro el bundle en app/build/linux/*/release/bundle\n"
+
+	vmkdir usr/lib/localsend
+	cp -a "${bundle}/." "${DESTDIR}/usr/lib/localsend/"
+
+	[ -x "${DESTDIR}/usr/lib/localsend/localsend_app" ] || \
+		msg_error "No se encontro el ejecutable localsend_app en el bundle\n"
+	vmkdir usr/bin
+	ln -sf /usr/lib/localsend/localsend_app "${DESTDIR}/usr/bin/localsend"
+
+	vmkdir usr/share/applications
+	cat > "${DESTDIR}/usr/share/applications/localsend.desktop" <<-EOF
+	[Desktop Entry]
+	Type=Application
+	Name=LocalSend
+	Comment=Share files to nearby devices
+	Exec=localsend
+	Icon=localsend
+	Terminal=false
+	Categories=Network;FileTransfer;
+	EOF
+
+	# (find app -iname '*logo*.png')
+	if [ -f app/assets/img/logo-512.png ]; then
+		vinstall app/assets/img/logo-512.png 644 \
+			usr/share/icons/hicolor/512x512/apps localsend.png
+	fi
+
+	vlicense LICENSE
+}
